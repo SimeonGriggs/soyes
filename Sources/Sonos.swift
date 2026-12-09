@@ -92,6 +92,24 @@ struct SonosSpeaker {
         )
     }
 
+    func groupVolume() throws -> Int {
+        let level = try tag(
+            soap(path: "/MediaRenderer/GroupRenderingControl/Control", service: "GroupRenderingControl", action: "GetGroupVolume", body: "<InstanceID>0</InstanceID>"),
+            "CurrentVolume"
+        ) ?? "0"
+        return Int(level) ?? 0
+    }
+
+    func setGroupVolume(_ level: Int) throws {
+        let clamped = min(100, max(0, level))
+        _ = try soap(
+            path: "/MediaRenderer/GroupRenderingControl/Control",
+            service: "GroupRenderingControl",
+            action: "SetGroupVolume",
+            body: "<InstanceID>0</InstanceID><DesiredVolume>\(clamped)</DesiredVolume>"
+        )
+    }
+
     func stopPlayback() throws {
         _ = try soap(
             path: "/MediaRenderer/AVTransport/Control",
@@ -173,13 +191,16 @@ struct SonosSpeaker {
     func rooms() -> [FoundSpeaker]? {
         guard let topology = try? soap(path: "/ZoneGroupTopology/Control", service: "ZoneGroupTopology", action: "GetZoneGroupState", body: ""),
               let state = tag(topology, "ZoneGroupState") else { return nil }
-        let xml = unescape(state)
+        return Self.parseRooms(fromZoneGroupState: unescape(state))
+    }
+
+    static func parseRooms(fromZoneGroupState xml: String) -> [FoundSpeaker] {
         var found: [FoundSpeaker] = []
         for chunk in xml.components(separatedBy: "<ZoneGroupMember ").dropFirst() {
-            let member = chunk.prefix { $0 != ">" }
-            guard attribute("Invisible", in: String(member)) != "1",
-                  let name = attribute("ZoneName", in: String(member)),
-                  let location = attribute("Location", in: String(member)),
+            let member = String(chunk.prefix { $0 != ">" })
+            guard attribute("Invisible", in: member) != "1",
+                  let name = attribute("ZoneName", in: member),
+                  let location = attribute("Location", in: member),
                   let host = URL(string: location)?.host,
                   !found.contains(where: { $0.host == host }) else { continue }
             found.append(FoundSpeaker(name: name, host: host))
@@ -193,19 +214,24 @@ struct SonosSpeaker {
         guard !udn.isEmpty,
               let topology = try? soap(path: "/ZoneGroupTopology/Control", service: "ZoneGroupTopology", action: "GetZoneGroupState", body: ""),
               let state = tag(topology, "ZoneGroupState") else { return host }
-        let xml = unescape(state)
-        for group in xml.components(separatedBy: "<ZoneGroup>") where group.contains(udn) {
-            for member in group.components(separatedBy: "<ZoneGroupMember ") where member.contains("Coordinator=\"true\"") {
-                guard let uuid = attribute("UUID", in: member) else { continue }
-                if uuid == udn { return host }
-                if let location = attribute("Location", in: member),
-                   let url = URL(string: location),
-                   let coordinatorHost = url.host {
-                    return coordinatorHost
-                }
+        return Self.coordinatorHost(udn: udn, inZoneGroupState: unescape(state)) ?? host
+    }
+
+    static func coordinatorHost(udn: String, inZoneGroupState xml: String) -> String? {
+        for group in xml.components(separatedBy: "<ZoneGroup ").dropFirst() {
+            guard group.contains("UUID=\"\(udn)\"") else { continue }
+            let header = String(group.prefix { $0 != ">" })
+            guard let coordinatorUUID = attribute("Coordinator", in: header) else { continue }
+            if coordinatorUUID == udn { return nil }
+            for member in group.components(separatedBy: "<ZoneGroupMember ").dropFirst() {
+                let attrs = String(member.prefix { $0 != ">" })
+                guard attribute("UUID", in: attrs) == coordinatorUUID,
+                      let location = attribute("Location", in: attrs),
+                      let coordinatorHost = URL(string: location)?.host else { continue }
+                return coordinatorHost
             }
         }
-        return host
+        return nil
     }
 
     private func soap(path: String, service: String, action: String, body: String) throws -> String {
@@ -230,30 +256,13 @@ struct SonosSpeaker {
     }
 
     private func send(_ request: URLRequest) throws -> String {
-        var payload: Result<(Int, String), Error>?
-        let done = DispatchSemaphore(value: 0)
-        URLSession.shared.dataTask(with: request) { data, response, error in
-            if let error {
-                payload = .failure(error)
-            } else {
-                let code = (response as? HTTPURLResponse)?.statusCode ?? 0
-                let text = String(data: data ?? Data(), encoding: .utf8) ?? ""
-                payload = .success((code, text))
-            }
-            done.signal()
-        }.resume()
-        _ = done.wait(timeout: .now() + 6)
-        switch payload {
-        case .success(let response) where (200..<300).contains(response.0):
-            return response.1
-        case .success(let response):
-            let detail = tag(response.1, "errorDescription") ?? tag(response.1, "errorCode") ?? response.1
-            throw PipeError.message("The speaker refused \(request.httpMethod ?? "the request") (\(response.0)): \(detail)")
-        case .failure(let error):
-            throw error
-        case .none:
-            throw PipeError.message("The speaker did not respond.")
-        }
+        let (data, response, error) = syncDataTask(request, timeout: 6)
+        if let error { throw error }
+        guard let response else { throw PipeError.message("The speaker did not respond.") }
+        let text = String(data: data ?? Data(), encoding: .utf8) ?? ""
+        if (200..<300).contains(response.statusCode) { return text }
+        let detail = tag(text, "errorDescription") ?? tag(text, "errorCode") ?? text
+        throw PipeError.message("The speaker refused \(request.httpMethod ?? "the request") (\(response.statusCode)): \(detail)")
     }
 }
 
@@ -287,23 +296,6 @@ struct NowPlaying: Equatable {
     var sourceText: String {
         if !appName.isEmpty && !computerName.isEmpty { return "\(appName) on \(computerName)" }
         return appName.isEmpty ? computerName : appName
-    }
-
-    var windowSource: String {
-        isThisComputer ? "" : sourceText
-    }
-
-    private var isThisComputer: Bool {
-        let here = Self.clean(Self.thisComputer)
-        guard !computerName.isEmpty, !here.isEmpty else { return false }
-        return computerName.caseInsensitiveCompare(here) == .orderedSame
-    }
-
-    var summary: String {
-        guard !title.isEmpty else { return sourceText }
-        let headline = artist.isEmpty ? title : "\(title) — \(artist)"
-        let detail = [album, sourceText].filter { !$0.isEmpty }.joined(separator: " · ")
-        return detail.isEmpty ? headline : "\(headline)\n\(detail)"
     }
 
     var listing: String {
@@ -383,16 +375,9 @@ struct NowPlaying: Equatable {
         var request = URLRequest(url: url)
         request.timeoutInterval = 1
         request.cachePolicy = .reloadIgnoringLocalCacheData
-        var body: String?
-        let done = DispatchSemaphore(value: 0)
-        URLSession.shared.dataTask(with: request) { data, response, _ in
-            if let data, let response = response as? HTTPURLResponse, (200..<300).contains(response.statusCode) {
-                body = String(data: data, encoding: .utf8)
-            }
-            done.signal()
-        }.resume()
-        _ = done.wait(timeout: .now() + 1.2)
-        guard let body else { return nil }
+        let (data, response, _) = syncDataTask(request, timeout: 1.2)
+        guard let data, let response, (200..<300).contains(response.statusCode),
+              let body = String(data: data, encoding: .utf8) else { return nil }
         return parseListing(body)
     }
 
@@ -525,4 +510,29 @@ private func unescape(_ text: String) -> String {
         .replacingOccurrences(of: "&gt;", with: ">")
         .replacingOccurrences(of: "&quot;", with: "\"")
         .replacingOccurrences(of: "&amp;", with: "&")
+}
+
+/// Runs a URLRequest synchronously with a hard timeout, cancelling on timeout
+/// and synchronizing result handoff so late callbacks never race the caller.
+func syncDataTask(_ request: URLRequest, timeout: TimeInterval) -> (Data?, HTTPURLResponse?, Error?) {
+    final class Box: @unchecked Sendable {
+        let lock = NSLock()
+        var result: (Data?, HTTPURLResponse?, Error?) = (nil, nil, nil)
+    }
+    let box = Box()
+    let done = DispatchSemaphore(value: 0)
+    let task = URLSession.shared.dataTask(with: request) { data, response, error in
+        box.lock.lock()
+        box.result = (data, response as? HTTPURLResponse, error)
+        box.lock.unlock()
+        done.signal()
+    }
+    task.resume()
+    if done.wait(timeout: .now() + timeout) == .timedOut {
+        task.cancel()
+        return (nil, nil, nil)
+    }
+    box.lock.lock()
+    defer { box.lock.unlock() }
+    return box.result
 }

@@ -14,7 +14,7 @@ xcrun actool \
   soyes-icon.icon >/dev/null
 cp "$icon_dir/Assets.car" "$icon_dir/soyes-icon.icns" Soyes.app/Contents/Resources/
 rm -rf "$icon_dir"
-swiftc -swift-version 5 -O -parse-as-library \
+swiftc -swift-version 5 -target "$(uname -m)-apple-macos14.4" -O -parse-as-library \
   -framework SwiftUI \
   -framework CoreAudio \
   -framework AudioToolbox \

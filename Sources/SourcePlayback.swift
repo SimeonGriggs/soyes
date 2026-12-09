@@ -23,7 +23,7 @@ enum SourcePlayback {
     static func nowPlaying(_ app: AudioApp) -> NowPlaying? {
         let track = queue.sync { scriptedTrack(app) }
         guard let track else { return nil }
-        let artwork = queue.sync { artwork(for: app, title: track.0, artist: track.1, album: track.2) }
+        let artwork = queue.sync { Self.artwork(for: app, title: track.0, artist: track.1, album: track.2) }
         return NowPlaying(
             appName: app.name,
             computerName: NowPlaying.thisComputer,
@@ -192,20 +192,11 @@ enum SourcePlayback {
             return Data()
         }
         guard let text = result.stringValue, let url = URL(string: text), url.scheme == "https" else { return Data() }
-        var request = URLRequest(url: url)
-        request.timeoutInterval = 3
-        var body: Data?
-        let done = DispatchSemaphore(value: 0)
-        URLSession.shared.dataTask(with: request) { data, response, _ in
-            if let data, let response = response as? HTTPURLResponse, (200..<300).contains(response.statusCode) {
-                body = data
-            }
-            done.signal()
-        }.resume()
-        _ = done.wait(timeout: .now() + 3.5)
+        let request = URLRequest(url: url, cachePolicy: .useProtocolCachePolicy, timeoutInterval: 3)
+        let (data, response, _) = syncDataTask(request, timeout: 3.5)
         // nil is not cached, so a failed download is retried on the next poll.
-        guard let body else { return nil }
-        return imageData(body) ?? Data()
+        guard let data, let response, (200..<300).contains(response.statusCode) else { return nil }
+        return imageData(data) ?? Data()
     }
 
     private static func musicArtwork(_ app: AudioApp) -> Data? {

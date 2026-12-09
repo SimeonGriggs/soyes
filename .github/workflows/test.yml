@@ -26,5 +26,13 @@ jobs:
       - name: Build
         run: ./build.sh
 
+      - name: Run unit tests
+        run: |
+          swiftc -swift-version 5 -parse-as-library \
+            -framework AppKit -framework CoreAudio -framework AudioToolbox -framework Foundation \
+            Sources/Sonos.swift Sources/Streamer.swift Sources/Capture.swift Sources/AudioApps.swift Tests/SoyesTests.swift \
+            -o /tmp/SoyesTests
+          /tmp/SoyesTests
+
       - name: Verify signature
         run: codesign --verify --strict --verbose=2 Soyes.app
