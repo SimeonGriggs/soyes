@@ -23,7 +23,7 @@ enum SourcePlayback {
     static func nowPlaying(_ app: AudioApp) -> NowPlaying? {
         let track = queue.sync { scriptedTrack(app) }
         guard let track else { return nil }
-        let artwork = queue.sync { artwork(for: app, title: track.0, artist: track.1, album: track.2) }
+        let artwork = queue.sync { Self.artwork(for: app, title: track.0, artist: track.1, album: track.2) }
         return NowPlaying(
             appName: app.name,
             computerName: NowPlaying.thisComputer,
