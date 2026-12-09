@@ -21,10 +21,6 @@ enum LinkState: Equatable {
         case .connected: return "Connected"
         }
     }
-
-    var pulses: Bool {
-        self == .searching || self == .connecting || self == .buffering
-    }
 }
 
 private enum Chime {
@@ -82,6 +78,7 @@ final class SpeakerLink: @unchecked Sendable {
     var onState: ((LinkState) -> Void)?
     var onInfo: ((NowPlaying?) -> Void)?
     var onError: ((String) -> Void)?
+    var onTakeover: (() -> Void)?
 
     init(speaker: FoundSpeaker, format: StreamFormat, group: [FoundSpeaker] = []) {
         selected = speaker
@@ -418,7 +415,7 @@ final class SpeakerLink: @unchecked Sendable {
             giveBack(member)
         }
         guard let coordinator, !joining.isEmpty, let uuid = coordinator.uuid() else { return }
-        for member in joining {
+        for member in joining where member.host != coordinator.host {
             let joiner = SonosSpeaker(host: member.host)
             // Without a snapshot the speaker could not be given back, so leave it alone.
             guard let before = try? joiner.prepare(), before.uri != "x-rincon:\(uuid)" else { continue }
@@ -534,6 +531,7 @@ final class SpeakerLink: @unchecked Sendable {
                     self?.releaseGroup()
                 }
                 onState?(.inUse)
+                onTakeover?()
                 continue
             }
 

@@ -8,8 +8,6 @@ final class Capture {
     private var procID: AudioDeviceIOProcID?
     private var format = AudioStreamBasicDescription()
     private(set) var sampleRate: Double = 48_000
-    private(set) var callbacks = 0
-    private(set) var deliveredFrames = 0
 
     private var onSamples: (([Int16]) -> Void)?
 
@@ -28,7 +26,7 @@ final class Capture {
     func open(objectIDs: [AudioObjectID], mute: Bool, onSamples: @escaping ([Int16]) -> Void) throws {
         self.onSamples = onSamples
         let description = CATapDescription(stereoMixdownOfProcesses: objectIDs)
-        description.name = "Sonos Pipe"
+        description.name = "Soyes"
         description.isPrivate = true
         description.muteBehavior = mute ? .muted : .unmuted
         let tapUUID = UUID()
@@ -48,7 +46,7 @@ final class Capture {
 
         let aggregateUID = UUID().uuidString
         let aggregate: [String: Any] = [
-            kAudioAggregateDeviceNameKey: "Sonos Pipe",
+            kAudioAggregateDeviceNameKey: "Soyes",
             kAudioAggregateDeviceUIDKey: aggregateUID,
             kAudioAggregateDeviceIsPrivateKey: true,
             kAudioAggregateDeviceIsStackedKey: false,
@@ -81,9 +79,7 @@ final class Capture {
         var newProc: AudioDeviceIOProcID?
         let procStatus = AudioDeviceCreateIOProcIDWithBlock(&newProc, aggregateID, nil) { [weak self] _, input, _, _, _ in
             guard let self else { return }
-            self.callbacks += 1
             let samples = self.stereoInt16(from: input)
-            self.deliveredFrames += samples.count / 2
             if !samples.isEmpty {
                 self.onSamples?(samples)
             }

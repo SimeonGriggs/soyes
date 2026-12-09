@@ -283,6 +283,8 @@ final class Streamer {
             if client < 0 { break }
             var timeout = timeval(tv_sec: 1, tv_usec: 0)
             setsockopt(client, SOL_SOCKET, SO_SNDTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size))
+            var readTimeout = timeval(tv_sec: 2, tv_usec: 0)
+            setsockopt(client, SOL_SOCKET, SO_RCVTIMEO, &readTimeout, socklen_t(MemoryLayout<timeval>.size))
             var enabled: Int32 = 1
             setsockopt(client, SOL_SOCKET, SO_NOSIGPIPE, &enabled, socklen_t(MemoryLayout<Int32>.size))
             setsockopt(client, IPPROTO_TCP, TCP_NODELAY, &enabled, socklen_t(MemoryLayout<Int32>.size))
@@ -295,9 +297,17 @@ final class Streamer {
     private func serve(_ client: Int32) {
         var request = Data()
         var byte: UInt8 = 0
+        var complete = false
         while request.count < 4096, read(client, &byte, 1) == 1 {
             request.append(byte)
-            if request.suffix(4).elementsEqual([13, 10, 13, 10]) { break }
+            if request.suffix(4).elementsEqual([13, 10, 13, 10]) {
+                complete = true
+                break
+            }
+        }
+        guard complete else {
+            close(client)
+            return
         }
         let path = requestPath(request)
         if path == "/now-playing" {

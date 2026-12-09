@@ -6,11 +6,6 @@ struct SoyesApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
 
     var body: some Scene {
-        WindowGroup(id: "main") {
-            ContentView()
-        }
-        .defaultSize(width: 420, height: 520)
-
         MenuBarExtra {
             MenuBarView()
         } label: {
@@ -45,28 +40,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 }
 
-/// Polls the source app's play state and the speaker volume while a view is visible.
-private struct ModelPolling: ViewModifier {
-    @ObservedObject var model: PipeModel
-
-    func body(content: Content) -> some View {
-        content
-            .onReceive(Timer.publish(every: 0.5, on: .main, in: .common).autoconnect()) { _ in
-                model.refreshSourcePlayback()
-            }
-            .onReceive(Timer.publish(every: 1, on: .main, in: .common).autoconnect()) { _ in
-                model.loadVolume()
-            }
-    }
-}
-
 // MARK: - Menu bar panel
 
 /// A Control Center–style panel: a header with the main switch, then the source,
-/// the speakers as a multi-select list, volume, and footer commands.
+/// volume, the speakers as a multi-select list, and footer commands.
 struct MenuBarView: View {
     @ObservedObject private var model = PipeModel.shared
-    @Environment(\.openWindow) private var openWindow
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -127,39 +106,12 @@ struct MenuBarView: View {
                 .padding(.horizontal, 8)
                 .padding(.bottom, 6)
 
-                Picker("App", selection: Binding(
-                    get: { model.appID },
-                    set: { model.setApp($0) }
-                )) {
-                    if model.apps.isEmpty {
-                        Text("No Apps Playing Audio").tag(pid_t?.none)
-                    }
-                    ForEach(model.apps) { app in
-                        Text(app.name).tag(Optional(app.id))
-                    }
-                }
-                .labelsHidden()
-                .pickerStyle(.menu)
-                .frame(maxWidth: .infinity)
+                AppPicker(
+                    apps: model.apps,
+                    selection: model.appID,
+                    onSelect: { model.setApp($0) }
+                )
                 .padding(.horizontal, 8)
-            }
-
-            section("Speakers") {
-                if model.speakers.isEmpty {
-                    Text(model.isDiscovering ? "Looking for speakers…" : "No speakers found")
-                        .font(.callout)
-                        .foregroundStyle(.secondary)
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 4)
-                }
-                ForEach(model.speakers) { speaker in
-                    SpeakerRow(
-                        name: speaker.name,
-                        isSelected: model.selectedIDs.contains(speaker.id)
-                    ) {
-                        model.toggleSpeaker(speaker.id)
-                    }
-                }
             }
 
             HStack(spacing: 8) {
@@ -176,7 +128,25 @@ struct MenuBarView: View {
             .foregroundStyle(.secondary)
             .disabled(model.selectedIDs.isEmpty)
             .padding(.horizontal, 14)
-            .padding(.vertical, 10)
+            .padding(.vertical, 8)
+
+            section {
+                if model.speakers.isEmpty {
+                    Text(model.isDiscovering ? "Looking for speakers…" : "No speakers found")
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 4)
+                }
+                ForEach(model.speakers) { speaker in
+                    SpeakerRow(
+                        name: speaker.name,
+                        isSelected: model.selectedIDs.contains(speaker.id)
+                    ) {
+                        model.toggleSpeaker(speaker.id)
+                    }
+                }
+            }
 
             Divider().padding(.horizontal, 14)
 
@@ -199,12 +169,6 @@ struct MenuBarView: View {
                 .padding(.horizontal, 8)
                 .padding(.vertical, 2)
 
-                Button("Open Soyes Window") {
-                    openWindow(id: "main")
-                    NSApp.activate()
-                }
-                .buttonStyle(PanelRowStyle())
-
                 Button {
                     NSApp.terminate(nil)
                 } label: {
@@ -220,7 +184,12 @@ struct MenuBarView: View {
             .padding(6)
         }
         .frame(width: 300)
-        .modifier(ModelPolling(model: model))
+        .onReceive(Timer.publish(every: 0.5, on: .main, in: .common).autoconnect()) { _ in
+            model.refreshSourcePlayback()
+        }
+        .onReceive(Timer.publish(every: 1, on: .main, in: .common).autoconnect()) { _ in
+            model.loadVolume()
+        }
         .onAppear {
             model.refresh()
         }
@@ -231,11 +200,13 @@ struct MenuBarView: View {
             VStack(alignment: .leading, spacing: 2) {
                 Text("Soyes")
                     .font(.headline)
-                Text(model.errorText ?? model.statusText)
-                    .font(.caption)
-                    .foregroundStyle(model.errorText == nil ? AnyShapeStyle(.secondary) : AnyShapeStyle(.red))
-                    .lineLimit(2)
-                    .onTapGesture { model.errorText = nil }
+                if let detail = model.errorText ?? model.statusText {
+                    Text(detail)
+                        .font(.caption)
+                        .foregroundStyle(model.errorText == nil ? AnyShapeStyle(.secondary) : AnyShapeStyle(.red))
+                        .lineLimit(2)
+                        .onTapGesture { model.errorText = nil }
+                }
             }
             Spacer(minLength: 8)
             Toggle("Stream", isOn: Binding(
@@ -258,17 +229,70 @@ struct MenuBarView: View {
         return model.selectedApp?.name ?? "Nothing playing"
     }
 
-    private func section<Content: View>(_ title: String, @ViewBuilder content: () -> Content) -> some View {
+    private func section<Content: View>(_ title: String? = nil, @ViewBuilder content: () -> Content) -> some View {
         VStack(alignment: .leading, spacing: 2) {
-            Text(title)
-                .font(.subheadline.weight(.semibold))
-                .foregroundStyle(.secondary)
-                .padding(.horizontal, 8)
-                .padding(.bottom, 2)
+            if let title {
+                Text(title)
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, 8)
+                    .padding(.bottom, 2)
+            }
             content()
         }
         .padding(.horizontal, 6)
         .padding(.vertical, 6)
+    }
+}
+
+private struct AppPicker: NSViewRepresentable {
+    let apps: [AudioApp]
+    let selection: pid_t?
+    let onSelect: (pid_t?) -> Void
+
+    func makeCoordinator() -> Coordinator { Coordinator(onSelect: onSelect) }
+
+    func makeNSView(context: Context) -> NSPopUpButton {
+        let button = NSPopUpButton(frame: .zero, pullsDown: false)
+        button.target = context.coordinator
+        button.action = #selector(Coordinator.changed(_:))
+        button.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        button.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        return button
+    }
+
+    func updateNSView(_ button: NSPopUpButton, context: Context) {
+        context.coordinator.onSelect = onSelect
+        let titles = apps.isEmpty ? ["No Apps Playing Audio"] : apps.map(\.name)
+        let tags = apps.isEmpty ? [0] : apps.map { Int($0.id) }
+        if button.itemTitles != titles || button.itemArray.map(\.tag) != tags {
+            button.removeAllItems()
+            for (title, tag) in zip(titles, tags) {
+                button.addItem(withTitle: title)
+                button.lastItem?.tag = tag
+            }
+        }
+        button.isEnabled = !apps.isEmpty
+        if let selection, let index = apps.firstIndex(where: { $0.id == selection }) {
+            button.selectItem(at: index)
+        } else if !titles.isEmpty {
+            button.selectItem(at: 0)
+        }
+    }
+
+    func sizeThatFits(_ proposal: ProposedViewSize, nsView: NSPopUpButton, context: Context) -> CGSize? {
+        let fitting = nsView.fittingSize
+        return CGSize(width: proposal.width ?? fitting.width, height: fitting.height)
+    }
+
+    final class Coordinator: NSObject {
+        var onSelect: (pid_t?) -> Void
+        init(onSelect: @escaping (pid_t?) -> Void) { self.onSelect = onSelect }
+
+        @objc func changed(_ sender: NSPopUpButton) {
+            guard let item = sender.selectedItem, item.tag != 0 else { return }
+            onSelect(pid_t(item.tag))
+        }
     }
 }
 
@@ -331,150 +355,6 @@ private struct PanelRowStyle: ButtonStyle {
     }
 }
 
-// MARK: - Window
-
-struct ContentView: View {
-    @ObservedObject private var model = PipeModel.shared
-
-    var body: some View {
-        Form {
-            Section {
-                LabeledContent("Stream") {
-                    HStack(spacing: 10) {
-                        Text(model.statusText)
-                            .foregroundStyle(.secondary)
-                            .phaseAnimator(model.isOn && model.linkState.pulses ? [0.35, 1] : [1]) { text, opacity in
-                                text.opacity(opacity)
-                            } animation: { _ in
-                                .easeInOut(duration: 0.75)
-                            }
-                        Picker("Format", selection: Binding(
-                            get: { model.streamFormat },
-                            set: { model.setStreamFormat($0) }
-                        )) {
-                            ForEach(StreamFormat.allCases) { format in
-                                Text(format.title).tag(format)
-                            }
-                        }
-                        .labelsHidden()
-                        .pickerStyle(.menu)
-                        .fixedSize()
-                        Toggle("Stream", isOn: Binding(
-                            get: { model.isOn },
-                            set: { model.setStreaming($0) }
-                        ))
-                        .labelsHidden()
-                        .toggleStyle(.switch)
-                        .accessibilityLabel("Stream")
-                        .disabled(!model.canStream)
-                    }
-                }
-
-                LabeledContent("App") {
-                    HStack(spacing: 4) {
-                        Button {
-                            model.toggleSourcePlayback()
-                        } label: {
-                            Image(systemName: model.sourceIsPlaying ? "pause.fill" : "play.fill")
-                        }
-                        .buttonStyle(.borderless)
-                        .frame(width: 22, height: 18)
-                        .contentShape(Rectangle())
-                        .disabled(model.selectedApp == nil)
-                        .accessibilityLabel(model.sourceIsPlaying ? "Pause" : "Play")
-                        .help(model.sourceIsPlaying ? "Pause" : "Play")
-                        Picker("App", selection: Binding(
-                            get: { model.appID },
-                            set: { model.setApp($0) }
-                        )) {
-                            if model.apps.isEmpty {
-                                Text("No Apps Playing Audio").tag(pid_t?.none)
-                            }
-                            ForEach(model.apps) { app in
-                                Text(app.name).tag(Optional(app.id))
-                            }
-                        }
-                        .labelsHidden()
-                        .pickerStyle(.menu)
-                        .fixedSize()
-                    }
-                }
-
-                Slider(value: $model.volume, in: 0...100) {
-                    Text("Volume")
-                } onEditingChanged: { _ in
-                    model.commitVolume()
-                }
-                .disabled(model.selectedIDs.isEmpty)
-                .onChange(of: model.volume) { model.commitVolume() }
-            }
-
-            Section("Speakers") {
-                if model.speakers.isEmpty {
-                    Text(model.isDiscovering ? "Looking for speakers…" : "No speakers found")
-                        .foregroundStyle(.secondary)
-                }
-                ForEach(model.speakers) { speaker in
-                    Toggle(speaker.name, isOn: Binding(
-                        get: { model.selectedIDs.contains(speaker.id) },
-                        set: { _ in model.toggleSpeaker(speaker.id) }
-                    ))
-                    .toggleStyle(.checkbox)
-                }
-            }
-
-            if !model.trackTitle.isEmpty || model.artwork != nil {
-                Section("Playing") {
-                    HStack(alignment: .center, spacing: 10) {
-                        if let artwork = model.artwork {
-                            Image(nsImage: artwork)
-                                .resizable()
-                                .interpolation(.high)
-                                .aspectRatio(contentMode: .fill)
-                                .frame(width: 54, height: 54)
-                                .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
-                                .accessibilityLabel("Cover")
-                        }
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(model.trackTitle)
-                                .fontWeight(.bold)
-                                .lineLimit(2)
-                            if !trackDetail.isEmpty {
-                                Text(trackDetail)
-                                    .lineLimit(2)
-                            }
-                            if !model.trackSource.isEmpty {
-                                Text(model.trackSource)
-                                    .foregroundStyle(.secondary)
-                                    .lineLimit(1)
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        .formStyle(.grouped)
-        .frame(minWidth: 380, minHeight: 340)
-        .modifier(ModelPolling(model: model))
-        .onAppear {
-            model.refresh()
-            model.refreshSourcePlayback()
-        }
-        .alert("Soyes", isPresented: Binding(
-            get: { model.errorText != nil },
-            set: { if !$0 { model.errorText = nil } }
-        )) {
-            Button("OK") { model.errorText = nil }
-        } message: {
-            Text(model.errorText ?? "")
-        }
-    }
-
-    private var trackDetail: String {
-        [model.trackArtist, model.trackAlbum].filter { !$0.isEmpty }.joined(separator: " • ")
-    }
-}
-
 // MARK: - Model
 
 @MainActor
@@ -496,7 +376,6 @@ final class PipeModel: ObservableObject {
     @Published var trackTitle = ""
     @Published var trackArtist = ""
     @Published var trackAlbum = ""
-    @Published var trackSource = ""
     @Published var artwork: NSImage?
     private var volumeLoad = 0
     private var checkingVolume = false
@@ -546,10 +425,10 @@ final class PipeModel: ObservableObject {
         isOn || (!isBusy && !selectedIDs.isEmpty && selectedApp != nil)
     }
 
-    var statusText: String {
+    var statusText: String? {
         if selectedIDs.isEmpty { return "Choose a speaker" }
         if selectedApp == nil { return apps.isEmpty ? "No apps playing audio" : "Choose an app" }
-        guard isOn else { return "Off" }
+        guard isOn, linkState != .connected else { return nil }
         return linkState.title
     }
 
@@ -622,6 +501,7 @@ final class PipeModel: ObservableObject {
         link = next
         session = nil
         let app = isOn ? selectedApp : nil
+        if isOn && app == nil { isOn = false }
         let generation = app == nil ? 0 : nextStart()
         work.async {
             oldSession?.stop()
@@ -652,6 +532,12 @@ final class PipeModel: ObservableObject {
         next.onError = { [weak self] message in
             DispatchQueue.main.async { self?.errorText = message }
         }
+        next.onTakeover = { [weak self, weak next] in
+            DispatchQueue.main.async {
+                guard let self, let next, self.link === next, self.isOn else { return }
+                self.stop()
+            }
+        }
         applyNowPlaying(nil)
         linkState = .searching
         return next
@@ -661,7 +547,6 @@ final class PipeModel: ObservableObject {
         trackTitle = info?.title ?? ""
         trackArtist = info?.artist ?? ""
         trackAlbum = info?.album ?? ""
-        trackSource = info?.windowSource ?? ""
         artwork = info.flatMap { $0.artwork.isEmpty ? nil : NSImage(data: $0.artwork) }
     }
 
@@ -719,8 +604,10 @@ final class PipeModel: ObservableObject {
         checkingVolume = true
         volumeLoad += 1
         let request = volumeLoad
+        let grouped = isOn && selectedIDs.count > 1
         DispatchQueue.global(qos: .userInitiated).async {
-            let level = try? SonosSpeaker(host: host).volume()
+            let speaker = SonosSpeaker(host: host)
+            let level = grouped ? (try? speaker.groupVolume()) ?? (try? speaker.volume()) : (try? speaker.volume())
             DispatchQueue.main.async {
                 self.checkingVolume = false
                 guard self.coordinator?.host == host else {
@@ -741,8 +628,12 @@ final class PipeModel: ObservableObject {
         guard level != lastSentVolume else { return }
         volumeLoad += 1
         lastSentVolume = level
+        let grouped = isOn && hosts.count > 1
         pendingVolume?.cancel()
         let work = DispatchWorkItem {
+            if grouped, let lead = hosts.first, (try? SonosSpeaker(host: lead).setGroupVolume(level)) != nil {
+                return
+            }
             for host in hosts {
                 try? SonosSpeaker(host: host).setVolume(level)
             }

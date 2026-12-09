@@ -44,19 +44,6 @@ enum AudioApps {
         }
     }
 
-    static func match(_ query: String, in apps: [AudioApp]) -> [AudioApp] {
-        let needle = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        let exact = apps.filter {
-            $0.name.caseInsensitiveCompare(needle) == .orderedSame
-                || $0.bundleID.caseInsensitiveCompare(needle) == .orderedSame
-        }
-        if !exact.isEmpty { return exact }
-        return apps.filter {
-            $0.name.localizedCaseInsensitiveContains(needle)
-                || $0.bundleID.localizedCaseInsensitiveContains(needle)
-        }
-    }
-
     private struct ProcessObject {
         var objectID: AudioObjectID
         var pid: pid_t

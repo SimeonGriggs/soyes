@@ -26,6 +26,8 @@
 	<string>1</string>
 	<key>LSMinimumSystemVersion</key>
 	<string>14.4</string>
+	<key>LSUIElement</key>
+	<true/>
 	<key>NSAppleEventsUsageDescription</key>
 	<string>Soyes plays and pauses the app you are streaming.</string>
 	<key>NSAudioCaptureUsageDescription</key>
